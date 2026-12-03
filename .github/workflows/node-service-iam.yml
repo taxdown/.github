@@ -115,14 +115,16 @@ jobs:
         if: ${{ hashFiles(format('{0}/src/config/openapi/contract.ts', inputs.service)) != '' }}
         run: cd '${{ inputs.service }}' && npx tbuild openapi --check
 
-      - name: Download OpenAPI contract of the default branch
+      - name: Download OpenAPI contract of the branch point
         id: base-contract
         if: ${{ needs.prepare.outputs.should_release == 'false' && hashFiles(format('{0}/src/config/openapi/contract.ts', inputs.service)) != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          CONTRACT_URL: repos/${{ github.repository }}/contents/${{ inputs.service }}/openapi.json?ref=${{ github.event.repository.default_branch }}
+          CONTRACT_PATH: ${{ inputs.service }}/openapi.json
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          if gh api -H 'Accept: application/vnd.github.raw' "$CONTRACT_URL" > "$RUNNER_TEMP/openapi.base.json" 2> "$RUNNER_TEMP/openapi.base.err"; then
+          base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$GITHUB_SHA" --jq '.merge_base_commit.sha')
+          if gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CONTRACT_PATH?ref=$base" > "$RUNNER_TEMP/openapi.base.json" 2> "$RUNNER_TEMP/openapi.base.err"; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           elif grep -q 'HTTP 404' "$RUNNER_TEMP/openapi.base.err"; then
             echo "found=false" >> "$GITHUB_OUTPUT"
