@@ -123,8 +123,9 @@ jobs:
           CONTRACT_PATH: ${{ inputs.service }}/openapi.json
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
+          mkdir .oasdiff
           base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...$GITHUB_SHA" --jq '.merge_base_commit.sha')
-          if gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CONTRACT_PATH?ref=$base" > "$RUNNER_TEMP/openapi.base.json" 2> "$RUNNER_TEMP/openapi.base.err"; then
+          if gh api -H 'Accept: application/vnd.github.raw' "repos/$GITHUB_REPOSITORY/contents/$CONTRACT_PATH?ref=$base" > .oasdiff/openapi.base.json 2> "$RUNNER_TEMP/openapi.base.err"; then
             echo "found=true" >> "$GITHUB_OUTPUT"
           elif grep -q 'HTTP 404' "$RUNNER_TEMP/openapi.base.err"; then
             echo "found=false" >> "$GITHUB_OUTPUT"
@@ -133,20 +134,26 @@ jobs:
             exit 1
           fi
 
-      - name: Install oasdiff
+      - name: Write oasdiff severity levels
         if: ${{ steps.base-contract.outputs.found == 'true' }}
-        env:
-          OASDIFF_ARCHIVE: oasdiff_1.41.0_linux_${{ inputs.architecture == 'arm64' && 'arm64' || 'amd64' }}.tar.gz
-          OASDIFF_SHA256: ${{ inputs.architecture == 'arm64' && '8d4b8ddd467440885675db918e229ab8db330111c6428eb864e7eb766a7f4071' || '96365453163118e6503eb71742643d9ee67f91aedbaadd1a1ce9c6213e3b71c7' }}
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/$OASDIFF_ARCHIVE" "https://github.com/oasdiff/oasdiff/releases/download/v1.41.0/$OASDIFF_ARCHIVE"
-          echo "$OASDIFF_SHA256  $RUNNER_TEMP/$OASDIFF_ARCHIVE" | sha256sum --check
-          mkdir "$RUNNER_TEMP/oasdiff"
-          tar -xzf "$RUNNER_TEMP/$OASDIFF_ARCHIVE" -C "$RUNNER_TEMP/oasdiff" oasdiff
-          echo "$RUNNER_TEMP/oasdiff" >> "$GITHUB_PATH"
           printf '%s\n' \
             'response-optional-property-removed err' \
-            'response-property-enum-value-added info' > "$RUNNER_TEMP/oasdiff-levels.txt"
+            'response-property-enum-value-added info' > .oasdiff/levels.txt
+          echo 'severity-levels: levels.txt' > .oasdiff/config.yaml
+
+      - name: Write OpenAPI changelog
+        if: ${{ steps.base-contract.outputs.found == 'true' }}
+        continue-on-error: true
+        uses: oasdiff/oasdiff-action/changelog@533dbf3adf9462a3f4fe58bd61231c977d837342 # v0.2.3
+        with:
+          base: .oasdiff/openapi.base.json
+          revision: ${{ inputs.service }}/openapi.json
+          config: .oasdiff/config.yaml
+          format: markdown
+          output-to-file: .oasdiff/changelog.md
+          review: 'false'
+          github-token: ''
 
       - name: Comment OpenAPI changelog on the pull request
         if: ${{ steps.base-contract.outputs.found == 'true' }}
@@ -164,24 +171,27 @@ jobs:
             echo "$MARKER"
             echo "\`$CONTRACT\`"
             echo
-            oasdiff changelog "$RUNNER_TEMP/openapi.base.json" "$CONTRACT" --format markdown \
-              --deprecation-days-stable=14 --severity-levels "$RUNNER_TEMP/oasdiff-levels.txt"
+            cat .oasdiff/changelog.md
           } > "$RUNNER_TEMP/openapi-changelog.md"
           comment=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq ".[] | select(.body | startswith(\"$MARKER\")) | .id")
           comment="${comment%%$'\n'*}"
           if [[ -n "$comment" ]]; then
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment" -F "body=@$RUNNER_TEMP/openapi-changelog.md" --silent
-          elif ! cmp -s "$RUNNER_TEMP/openapi.base.json" "$CONTRACT"; then
+          elif ! cmp -s .oasdiff/openapi.base.json "$CONTRACT"; then
             gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/openapi-changelog.md"
           fi
 
       - name: Check OpenAPI contract for breaking changes
         if: ${{ steps.base-contract.outputs.found == 'true' }}
-        env:
-          CONTRACT: ${{ inputs.service }}/openapi.json
-        run: |
-          oasdiff breaking "$RUNNER_TEMP/openapi.base.json" "$CONTRACT" --fail-on MISSING-VERSION-BUMP \
-            --deprecation-days-stable=14 --severity-levels "$RUNNER_TEMP/oasdiff-levels.txt"
+        uses: oasdiff/oasdiff-action/breaking@533dbf3adf9462a3f4fe58bd61231c977d837342 # v0.2.3
+        with:
+          base: .oasdiff/openapi.base.json
+          revision: ${{ inputs.service }}/openapi.json
+          config: .oasdiff/config.yaml
+          fail-on: MISSING-VERSION-BUMP
+          deprecation-days-stable: '14'
+          review: 'false'
+          github-token: ''
 
       - name: Deploy the server 🚀
         if: ${{ needs.prepare.outputs.should_release == 'true' }}
