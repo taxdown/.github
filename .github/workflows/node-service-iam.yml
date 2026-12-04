@@ -41,6 +41,7 @@ jobs:
     outputs:
       matrix: ${{ steps.set-environments.outputs.matrix }}
       should_release: ${{ steps.set-environments.outputs.should_release }}
+      has_contract: ${{ steps.contract.outputs.found }}
     steps:
       - id: set-environments
         run: |
@@ -57,6 +58,25 @@ jobs:
               echo 'matrix=["staging"]' >> $GITHUB_OUTPUT
               echo "should_release=false" >> $GITHUB_OUTPUT
           fi
+
+      - name: Look for the OpenAPI contract of the service
+        id: contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONTRACT: ${{ inputs.service }}/src/config/openapi/contract.ts
+        run: |
+          for attempt in 1 2 3; do
+            if gh api "repos/$GITHUB_REPOSITORY/contents/$CONTRACT?ref=$GITHUB_SHA" --silent 2> "$RUNNER_TEMP/contract.err"; then
+              echo "found=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            elif grep -q 'Not Found (HTTP 404)' "$RUNNER_TEMP/contract.err"; then
+              echo "found=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep $((attempt * 5))
+          done
+          cat "$RUNNER_TEMP/contract.err"
+          exit 1
 
   build:
     name: Build node service and run tests 🔨
@@ -111,6 +131,30 @@ jobs:
       - name: Run tests
         run: cd '${{ inputs.service }}' && npm run test
 
+      - name: Check OpenAPI contract is up to date
+        if: ${{ needs.prepare.outputs.has_contract == 'true' }}
+        working-directory: ${{ inputs.service }}
+        run: npm run openapi:check
+
       - name: Deploy the server 🚀
         if: ${{ needs.prepare.outputs.should_release == 'true' }}
         run: cd '${{ inputs.service }}' && npm run deploy
+
+  contract:
+    name: Check OpenAPI contract for breaking changes
+    needs: prepare
+    if: ${{ needs.prepare.outputs.has_contract == 'true' && needs.prepare.outputs.should_release == 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Compare the OpenAPI contract with the branch point
+        uses: taxdown/.github/.github/actions/openapi-contract-check@main
+        with:
+          service: ${{ inputs.service }}

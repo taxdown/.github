@@ -1,0 +1,83 @@
+name: 'OpenAPI contract check'
+description: 'Fail when the OpenAPI contract of a service has a breaking change without a new version'
+
+inputs:
+  service:
+    description: 'Directory of the service, relative to the root of the repository'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Download the contracts of the branch point
+      id: comparison
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SERVICE: ${{ inputs.service }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        "$ACTION_PATH/prepare-comparison.sh"
+
+    - name: Write OpenAPI changelog
+      if: ${{ steps.comparison.outputs.current == 'true' }}
+      continue-on-error: true
+      uses: oasdiff/oasdiff-action/changelog@533dbf3adf9462a3f4fe58bd61231c977d837342 # v0.2.3
+      with:
+        base: .oasdiff/base/openapi.json
+        revision: ${{ inputs.service }}/openapi.json
+        config: .oasdiff/config.yaml
+        format: markdown
+        output-to-file: .oasdiff/changelog.md
+        review: 'false'
+        github-token: ''
+
+    - name: Add OpenAPI changelog to the job summary
+      if: ${{ steps.comparison.outputs.current == 'true' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+      run: |
+        {
+          echo "### OpenAPI contract of $SERVICE"
+          echo
+          cat .oasdiff/changelog.md
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Check the current version for breaking changes
+      if: ${{ steps.comparison.outputs.current == 'true' }}
+      uses: oasdiff/oasdiff-action/breaking@533dbf3adf9462a3f4fe58bd61231c977d837342 # v0.2.3
+      with:
+        base: .oasdiff/base/openapi.json
+        revision: ${{ inputs.service }}/openapi.json
+        config: .oasdiff/config.yaml
+        fail-on: MISSING-VERSION-BUMP
+        deprecation-days-stable: '14'
+        review: 'false'
+        github-token: ''
+
+    - name: Check the first previous version for breaking changes
+      if: ${{ steps.comparison.outputs.previous-1 == 'true' }}
+      uses: oasdiff/oasdiff-action/breaking@533dbf3adf9462a3f4fe58bd61231c977d837342 # v0.2.3
+      with:
+        base: .oasdiff/previous-1.base.json
+        revision: .oasdiff/previous-1.revision.json
+        config: .oasdiff/config.yaml
+        fail-on: WARN
+        deprecation-days-stable: '14'
+        review: 'false'
+        github-token: ''
+
+    - name: Check the second previous version for breaking changes
+      if: ${{ steps.comparison.outputs.previous-2 == 'true' }}
+      uses: oasdiff/oasdiff-action/breaking@533dbf3adf9462a3f4fe58bd61231c977d837342 # v0.2.3
+      with:
+        base: .oasdiff/previous-2.base.json
+        revision: .oasdiff/previous-2.revision.json
+        config: .oasdiff/config.yaml
+        fail-on: WARN
+        deprecation-days-stable: '14'
+        review: 'false'
+        github-token: ''
