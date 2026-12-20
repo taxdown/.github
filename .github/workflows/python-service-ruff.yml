@@ -67,12 +67,6 @@ jobs:
       - name: Check out source code
         uses: actions/checkout@v4
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOYMENT_ROLE }}
-          aws-region: ${{ inputs.aws-region }}
-
       - name: Set NPM registry
         uses: actions/setup-node@v4
         with:
@@ -124,6 +118,12 @@ jobs:
       - name: Install python dependencies via poetry
         working-directory: ${{ env.SERVICE_NAME }}/src
         run: poetry install
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOYMENT_ROLE }}
+          aws-region: ${{ inputs.aws-region }}
 
       - name: Run python sanity checks for service
         working-directory: ${{ env.SERVICE_NAME }}/src
