@@ -97,12 +97,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_DEPLOYMENT_ROLE }}
-          aws-region: ${{ inputs.aws-region }}
-
       - name: Set NPM registry
         uses: actions/setup-node@v4
         with:
@@ -116,6 +110,12 @@ jobs:
         run: cd '${{ inputs.service }}' && npm ci
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOYMENT_ROLE }}
+          aws-region: ${{ inputs.aws-region }}
 
       - name: Run build application
         run: cd '${{ inputs.service }}' && npm run build
