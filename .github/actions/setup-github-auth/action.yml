@@ -28,6 +28,7 @@ runs:
         app-id: ${{ inputs.github-app-id }}
         private-key: ${{ inputs.github-app-private-key }}
         owner: ${{ inputs.repository-owner }}
+        permission-contents: read
 
     - name: Configure Git authentication
       shell: bash
