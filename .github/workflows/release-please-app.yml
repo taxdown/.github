@@ -52,6 +52,10 @@ jobs:
     needs: prepare
     if: inputs.AUTO_MERGE
     runs-on: ubuntu-latest
+    # GITHUB_TOKEN only lists PRs and reads their files here; the App token merges.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/create-github-app-token@v1
         id: app-token
@@ -140,20 +144,20 @@ jobs:
           AUTO_MERGE_TAGS: ${{ inputs.AUTO_MERGE_TAGS }}
           GH_TOKEN: ${{ github.token }}
 
-      # Approve first so the review requirement is satisfied before auto-merge triggers.
-      # Uses GITHUB_TOKEN (different identity than the App that merges).
-      - name: Approve release PR
-        if: steps.find-pr.outputs.pr_number != '' && steps.check-tags.outputs.should_merge == 'true'
-        run: gh pr review --approve "$PR_NUMBER" -R "${{ github.repository }}"
-        env:
-          PR_NUMBER: ${{ steps.find-pr.outputs.pr_number }}
-          GH_TOKEN: ${{ github.token }}
-
+      # The workflow no longer approves the release PR: a person does. A workflow
+      # that can approve PRs lets anyone with write access satisfy the review rule
+      # on their own PR, so the org setting that allows it is being turned off.
+      #
       # Use the GitHub App token for merge so the push triggers workflows.
       # (GITHUB_TOKEN merges don't trigger workflows, breaking release creation)
+      # Auto-merge waits for that approval. In repos where auto-merge is not
+      # allowed, the release PR waits for an approval and a manual merge.
       - name: Enable auto-merge
         if: steps.find-pr.outputs.pr_number != '' && steps.check-tags.outputs.should_merge == 'true'
-        run: gh pr merge --auto --squash "$PR_NUMBER" -R "${{ github.repository }}"
+        run: |
+          if ! gh pr merge --auto --squash "$PR_NUMBER" -R "${{ github.repository }}"; then
+            echo "::notice::Auto-merge is not available in this repo. The release PR #$PR_NUMBER waits for an approval and a manual merge."
+          fi
         env:
           PR_NUMBER: ${{ steps.find-pr.outputs.pr_number }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
