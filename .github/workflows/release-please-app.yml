@@ -144,9 +144,7 @@ jobs:
           AUTO_MERGE_TAGS: ${{ inputs.AUTO_MERGE_TAGS }}
           GH_TOKEN: ${{ github.token }}
 
-      # The workflow no longer approves the release PR: a person does. A workflow
-      # that can approve PRs lets anyone with write access satisfy the review rule
-      # on their own PR, so the org setting that allows it is being turned off.
+      # A person approves the release PR.
       #
       # Use the GitHub App token for merge so the push triggers workflows.
       # (GITHUB_TOKEN merges don't trigger workflows, breaking release creation)
