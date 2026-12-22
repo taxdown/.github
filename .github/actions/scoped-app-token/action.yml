@@ -1,0 +1,59 @@
+name: 'Scoped App token'
+description: 'Gets a one-hour GitHub App token limited to what a profile allows. The job needs id-token: write.'
+
+inputs:
+  role-to-assume:
+    description: 'ARN of the AWS role that can invoke the token service'
+    required: true
+  profile:
+    description: 'Profile to ask for, as defined in the token service'
+    required: true
+
+outputs:
+  token:
+    description: 'GitHub App installation token'
+    value: ${{ steps.token.outputs.token }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Get the token
+      id: token
+      shell: bash
+      env:
+        ROLE: ${{ inputs.role-to-assume }}
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          echo "::error::This job needs 'permissions: id-token: write'"
+          exit 1
+        fi
+        dir=$(mktemp -d)
+        trap 'rm -rf "$dir"' EXIT
+
+        oidc() {
+          curl -sSf --retry 3 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$1" | jq -er .value
+        }
+
+        # Credentials for this step only: the job may use another role.
+        unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+        export AWS_REGION=eu-west-1 AWS_ROLE_ARN="$ROLE" AWS_ROLE_SESSION_NAME="gha-$GITHUB_RUN_ID"
+        export AWS_WEB_IDENTITY_TOKEN_FILE="$dir/aws"
+        oidc sts.amazonaws.com > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+
+        oidc geth-vi-tokens > "$dir/oidc"
+        jq -n --rawfile jwt "$dir/oidc" --arg profile "$PROFILE" \
+          '{oidcToken: ($jwt | rtrimstr("\n")), $profile}' > "$dir/request.json"
+        aws lambda invoke --function-name geth-vi-tokens \
+          --cli-binary-format raw-in-base64-out --payload "file://$dir/request.json" \
+          "$dir/response.json" > /dev/null
+
+        token=$(jq -r '.token // empty' "$dir/response.json")
+        if [ -z "$token" ]; then
+          echo "::error::No token for profile '$PROFILE': $(jq -r '.denied // .errorMessage // "unknown error"' "$dir/response.json")"
+          exit 1
+        fi
+        echo "::add-mask::$token"
+        echo "token=$token" >> "$GITHUB_OUTPUT"
