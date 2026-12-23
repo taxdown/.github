@@ -34,7 +34,7 @@ runs:
 
         oidc() {
           curl -sSf --retry 3 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$1" | jq -er .value
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$1" | jq -erj .value
         }
 
         # Credentials for this step only: the job may use another role.
@@ -43,9 +43,10 @@ runs:
         export AWS_WEB_IDENTITY_TOKEN_FILE="$dir/aws"
         oidc sts.amazonaws.com > "$AWS_WEB_IDENTITY_TOKEN_FILE"
 
-        oidc geth-vi-tokens > "$dir/oidc"
+        # Issued for this role: the token service accepts no other.
+        oidc "$(jq -rn --arg role "$ROLE" '$role | @uri')" > "$dir/oidc"
         jq -n --rawfile jwt "$dir/oidc" --arg profile "$PROFILE" \
-          '{oidcToken: ($jwt | rtrimstr("\n")), $profile}' > "$dir/request.json"
+          '{oidcToken: $jwt, $profile}' > "$dir/request.json"
         aws lambda invoke --function-name geth-vi-prod-tokens \
           --cli-binary-format raw-in-base64-out --payload "file://$dir/request.json" \
           "$dir/response.json" > /dev/null

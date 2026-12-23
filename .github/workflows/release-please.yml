@@ -1,7 +1,7 @@
 name: release-please
 
-# Same as release-please-app.yml, without the App's private key: each job gets a token for this
-# repository only. The calling job has to grant `contents: read`, `id-token: write` and
+# Replaces release-please-app.yml, which goes away once no repository calls it. Each job gets a token
+# for this repository only. The calling job has to grant `contents: read`, `id-token: write` and
 # `pull-requests: read`, with or without AUTO_MERGE: GitHub checks it before running anything.
 
 on:
@@ -57,12 +57,6 @@ jobs:
       id-token: write
       pull-requests: read
     steps:
-      - uses: taxdown/.github/.github/actions/scoped-app-token@main
-        id: app-token
-        with:
-          role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
-          profile: release
-
       - name: Find release PR
         id: find-pr
         run: |
@@ -143,6 +137,13 @@ jobs:
           PR_NUMBER: ${{ steps.find-pr.outputs.pr_number }}
           AUTO_MERGE_TAGS: ${{ inputs.AUTO_MERGE_TAGS }}
           GH_TOKEN: ${{ github.token }}
+
+      - uses: taxdown/.github/.github/actions/scoped-app-token@main
+        id: app-token
+        if: steps.find-pr.outputs.pr_number != '' && steps.check-tags.outputs.should_merge == 'true'
+        with:
+          role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
+          profile: release
 
       # A person approves the release PR.
       #
