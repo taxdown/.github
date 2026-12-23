@@ -1,5 +1,8 @@
 name: Handle python service build and deploy on monorepo CI with multiple deployments support
 
+# The calling job has to grant `id-token: write`. To install from other private repositories, add
+# them to BUILD_DEPENDENCIES in geth-vi: without that, `uv sync` fails to find them.
+
 on:
   workflow_call:
     inputs:
