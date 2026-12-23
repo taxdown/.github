@@ -14,7 +14,7 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - uses: taxdown/.github/.github/actions/scoped-app-token@main
+    - uses: taxdown/.github/.github/actions/scoped-app-token@claude/project-thread-sj9c1z
       id: app-token
       with:
         role-to-assume: ${{ inputs.role-to-assume }}
