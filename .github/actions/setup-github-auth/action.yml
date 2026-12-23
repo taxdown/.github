@@ -1,17 +1,10 @@
 name: 'Setup GitHub Auth'
-description: 'Configures Git authentication using GitHub App token'
+description: 'Configures Git to read the private repositories that this one builds with. The job needs id-token: write.'
 
 inputs:
-  github-app-id:
-    description: 'GitHub App ID'
+  role-to-assume:
+    description: 'ARN of the AWS role that can invoke the token service'
     required: true
-  github-app-private-key:
-    description: 'GitHub App private key'
-    required: true
-  repository-owner:
-    description: 'Repository owner'
-    required: false
-    default: ${{ github.repository_owner }}
 
 outputs:
   token:
@@ -21,14 +14,11 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Set up GitHub App token
+    - uses: taxdown/.github/.github/actions/scoped-app-token@main
       id: app-token
-      uses: actions/create-github-app-token@v2
       with:
-        app-id: ${{ inputs.github-app-id }}
-        private-key: ${{ inputs.github-app-private-key }}
-        owner: ${{ inputs.repository-owner }}
-        permission-contents: read
+        role-to-assume: ${{ inputs.role-to-assume }}
+        profile: build
 
     - name: Configure Git authentication
       shell: bash
