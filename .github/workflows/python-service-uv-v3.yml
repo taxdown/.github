@@ -113,7 +113,7 @@ jobs:
 
       - name: Setup GitHub authentication
         id: github-auth
-        uses: taxdown/.github/.github/actions/setup-github-auth-v2@main
+        uses: taxdown/.github/.github/actions/setup-github-auth-v2@claude/project-thread-sj9c1z
         with:
           role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
 
@@ -218,7 +218,7 @@ jobs:
 
       - name: Setup GitHub authentication
         id: github-auth
-        uses: taxdown/.github/.github/actions/setup-github-auth-v2@main
+        uses: taxdown/.github/.github/actions/setup-github-auth-v2@claude/project-thread-sj9c1z
         with:
           role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
 
