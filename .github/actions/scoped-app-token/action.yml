@@ -1,0 +1,47 @@
+name: 'Scoped App token'
+description: 'Gets a one-hour GitHub App token limited to what a profile allows. The job needs id-token: write.'
+
+inputs:
+  role-to-assume:
+    description: 'ARN of the AWS role that can invoke the token service'
+    required: true
+  profile:
+    description: 'Profile to ask for, as defined in the token service'
+    required: true
+
+outputs:
+  token:
+    description: 'GitHub App installation token'
+    value: ${{ steps.token.outputs.token }}
+
+runs:
+  using: 'composite'
+  steps:
+    - uses: aws-actions/configure-aws-credentials@v6
+      with:
+        role-to-assume: ${{ inputs.role-to-assume }}
+        aws-region: eu-west-1
+
+    - uses: actions/github-script@v9
+      id: token
+      env:
+        ROLE: ${{ inputs.role-to-assume }}
+        PROFILE: ${{ inputs.profile }}
+      with:
+        script: |
+          const { ROLE, PROFILE, RUNNER_TEMP } = process.env;
+          const response = `${RUNNER_TEMP}/scoped-app-token.json`;
+
+          // Issued for this role: the token service accepts no other.
+          const oidcToken = await core.getIDToken(ROLE);
+          await exec.exec('aws', [
+            'lambda', 'invoke', '--function-name', 'geth-vi-prod-tokens',
+            '--cli-binary-format', 'raw-in-base64-out',
+            '--payload', JSON.stringify({ oidcToken, profile: PROFILE }),
+            response,
+          ]);
+
+          const { token, denied, errorMessage } = require(response);
+          if (!token) return core.setFailed(`No token for profile '${PROFILE}': ${denied ?? errorMessage}`);
+          core.setSecret(token);
+          core.setOutput('token', token);

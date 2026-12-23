@@ -1,0 +1,44 @@
+name: release-please
+
+# Replaces release-please-app.yml, which goes away once no repository calls it.
+# The calling job has to grant `id-token: write`.
+
+on:
+  workflow_call:
+    inputs:
+      MONOREPO_TAGS_ENABLED:
+        description: 'Whether to enable monorepo tags'
+        required: false
+        default: true
+        type: boolean
+      AUTO_MERGE:
+        description: 'Merge the release PR as soon as a person approves it'
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - uses: taxdown/.github/.github/actions/scoped-app-token@main
+        id: app-token
+        with:
+          role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
+          profile: release
+
+      - uses: googleapis/release-please-action@v5
+        id: release
+        with:
+          include-component-in-tag: ${{ inputs.MONOREPO_TAGS_ENABLED }}
+          token: ${{ steps.app-token.outputs.token }}
+
+      # With the App token, because a merge by GITHUB_TOKEN would not trigger the release.
+      - name: Enable auto-merge
+        if: inputs.AUTO_MERGE && steps.release.outputs.prs_created == 'true'
+        run: gh pr merge --auto --squash "$PR" --repo "$GITHUB_REPOSITORY"
+        env:
+          PR: ${{ fromJSON(steps.release.outputs.pr).number }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
