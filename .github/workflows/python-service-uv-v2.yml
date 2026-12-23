@@ -17,9 +17,9 @@ on:
         required: true
         type: string
       github-app-id:
-        description: 'Unused. Kept for the callers that still send it'
+        description: 'Github app id'
         type: string
-        required: false
+        required: true
       deployments:
         description: |
           JSON array of deployment configurations. Each deployment must have:
@@ -55,9 +55,8 @@ on:
     secrets:
       AWS_DEPLOYMENT_ROLE:
         required: true
-      # Unused. Kept for the callers that still send it.
       GITHUB_APP_PRIVATE_KEY:
-        required: false
+        required: true
 
 jobs:
   prepare:
@@ -122,7 +121,8 @@ jobs:
         id: github-auth
         uses: taxdown/.github/.github/actions/setup-github-auth@main
         with:
-          role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
+          github-app-id: ${{ inputs.github-app-id }}
+          github-app-private-key: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
 
       - name: Validate build submodule strategy
         if: ${{ inputs.update-submodules && inputs.submodule-strategy != 'commit' && inputs.submodule-strategy != 'tag' }}
@@ -227,7 +227,8 @@ jobs:
         id: github-auth
         uses: taxdown/.github/.github/actions/setup-github-auth@main
         with:
-          role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
+          github-app-id: ${{ inputs.github-app-id }}
+          github-app-private-key: ${{ secrets.GITHUB_APP_PRIVATE_KEY }}
 
       # Pin submodules to the exact SHAs resolved by build-and-test. The gitlink
       # committed in the parent repo can lag behind, so relying on it ("init") let

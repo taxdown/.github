@@ -1,0 +1,32 @@
+name: 'Setup GitHub Auth'
+description: 'Configures Git to read the private repositories that this one builds with. The job needs id-token: write.'
+
+inputs:
+  role-to-assume:
+    description: 'ARN of the AWS role that can invoke the token service'
+    required: true
+
+outputs:
+  token:
+    description: 'Generated GitHub App token'
+    value: ${{ steps.app-token.outputs.token }}
+
+runs:
+  using: "composite"
+  steps:
+    - uses: taxdown/.github/.github/actions/scoped-app-token@main
+      id: app-token
+      with:
+        role-to-assume: ${{ inputs.role-to-assume }}
+        profile: build
+
+    - name: Configure Git authentication
+      shell: bash
+      env:
+        TOKEN: ${{ steps.app-token.outputs.token }}
+      run: |
+        git config --global credential.helper store
+        echo "https://x-access-token:$TOKEN@github.com" > ~/.git-credentials
+        git config --global --add url."https://x-access-token:$TOKEN@github.com/".insteadOf "https://github.com/"
+        git config --global --add url."https://x-access-token:$TOKEN@github.com/".insteadOf "git@github.com:"
+        git config --global --add url."https://x-access-token:$TOKEN@github.com/".insteadOf "ssh://git@github.com"
