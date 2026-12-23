@@ -46,7 +46,7 @@ runs:
         oidc geth-vi-tokens > "$dir/oidc"
         jq -n --rawfile jwt "$dir/oidc" --arg profile "$PROFILE" \
           '{oidcToken: ($jwt | rtrimstr("\n")), $profile}' > "$dir/request.json"
-        aws lambda invoke --function-name geth-vi-tokens \
+        aws lambda invoke --function-name geth-vi-prod-tokens \
           --cli-binary-format raw-in-base64-out --payload "file://$dir/request.json" \
           "$dir/response.json" > /dev/null
 
