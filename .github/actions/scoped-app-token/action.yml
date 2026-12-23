@@ -17,12 +17,12 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - uses: aws-actions/configure-aws-credentials@v6
+    - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
       with:
         role-to-assume: ${{ inputs.role-to-assume }}
         aws-region: eu-west-1
 
-    - uses: actions/github-script@v9
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       id: token
       env:
         ROLE: ${{ inputs.role-to-assume }}
