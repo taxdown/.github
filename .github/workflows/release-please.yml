@@ -40,5 +40,5 @@ jobs:
         if: inputs.AUTO_MERGE && steps.release.outputs.prs_created == 'true'
         run: gh pr merge --auto --squash "$PR" --repo "$GITHUB_REPOSITORY"
         env:
-          PR: ${{ fromJSON(steps.release.outputs.pr).number }}
+          PR: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
