@@ -17,44 +17,31 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Get the token
+    - uses: aws-actions/configure-aws-credentials@v6
+      with:
+        role-to-assume: ${{ inputs.role-to-assume }}
+        aws-region: eu-west-1
+
+    - uses: actions/github-script@v9
       id: token
-      shell: bash
       env:
         ROLE: ${{ inputs.role-to-assume }}
         PROFILE: ${{ inputs.profile }}
-      run: |
-        set -euo pipefail
-        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-          echo "::error::This job needs 'permissions: id-token: write'"
-          exit 1
-        fi
-        dir=$(mktemp -d)
-        trap 'rm -rf "$dir"' EXIT
+      with:
+        script: |
+          const { ROLE, PROFILE, RUNNER_TEMP } = process.env;
+          const response = `${RUNNER_TEMP}/scoped-app-token.json`;
 
-        oidc() {
-          curl -sSf --retry 3 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$1" | jq -erj .value
-        }
+          // Issued for this role: the token service accepts no other.
+          const oidcToken = await core.getIDToken(ROLE);
+          await exec.exec('aws', [
+            'lambda', 'invoke', '--function-name', 'geth-vi-prod-tokens',
+            '--cli-binary-format', 'raw-in-base64-out',
+            '--payload', JSON.stringify({ oidcToken, profile: PROFILE }),
+            response,
+          ]);
 
-        # Credentials for this step only: the job may use another role.
-        unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
-        export AWS_REGION=eu-west-1 AWS_ROLE_ARN="$ROLE" AWS_ROLE_SESSION_NAME="gha-$GITHUB_RUN_ID"
-        export AWS_WEB_IDENTITY_TOKEN_FILE="$dir/aws"
-        oidc sts.amazonaws.com > "$AWS_WEB_IDENTITY_TOKEN_FILE"
-
-        # Issued for this role: the token service accepts no other.
-        oidc "$(jq -rn --arg role "$ROLE" '$role | @uri')" > "$dir/oidc"
-        jq -n --rawfile jwt "$dir/oidc" --arg profile "$PROFILE" \
-          '{oidcToken: $jwt, $profile}' > "$dir/request.json"
-        aws lambda invoke --function-name geth-vi-prod-tokens \
-          --cli-binary-format raw-in-base64-out --payload "file://$dir/request.json" \
-          "$dir/response.json" > /dev/null
-
-        token=$(jq -r '.token // empty' "$dir/response.json")
-        if [ -z "$token" ]; then
-          echo "::error::No token for profile '$PROFILE': $(jq -r '.denied // .errorMessage // "unknown error"' "$dir/response.json")"
-          exit 1
-        fi
-        echo "::add-mask::$token"
-        echo "token=$token" >> "$GITHUB_OUTPUT"
+          const { token, denied, errorMessage } = require(response);
+          if (!token) return core.setFailed(`No token for profile '${PROFILE}': ${denied ?? errorMessage}`);
+          core.setSecret(token);
+          core.setOutput('token', token);
