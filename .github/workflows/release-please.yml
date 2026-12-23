@@ -22,9 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       id-token: write
-    outputs:
-      releases_created: ${{ steps.release.outputs.releases_created }}
-      paths_released: ${{ steps.release.outputs.paths_released }}
     steps:
       - uses: taxdown/.github/.github/actions/scoped-app-token@main
         id: app-token
@@ -32,7 +29,7 @@ jobs:
           role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
           profile: release
 
-      - uses: googleapis/release-please-action@v4
+      - uses: googleapis/release-please-action@v5
         id: release
         with:
           include-component-in-tag: ${{ inputs.MONOREPO_TAGS_ENABLED }}
@@ -41,7 +38,6 @@ jobs:
       # With the App token, because a merge by GITHUB_TOKEN would not trigger the release.
       - name: Enable auto-merge
         if: inputs.AUTO_MERGE && steps.release.outputs.prs_created == 'true'
-        continue-on-error: true # Not every repository allows auto-merge.
         run: gh pr merge --auto --squash "$PR" --repo "$GITHUB_REPOSITORY"
         env:
           PR: ${{ fromJSON(steps.release.outputs.pr).number }}
