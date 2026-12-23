@@ -1,0 +1,297 @@
+name: Handle python service build and deploy on monorepo CI with multiple deployments support
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: 'Service of the monorepo'
+        required: true
+        type: string
+      main-branch:
+        description: 'Main branch of the monorepo'
+        required: false
+        type: string
+        default: main
+      node-version:
+        description: 'Node version for compiling'
+        required: true
+        type: string
+      deployments:
+        description: |
+          JSON array of deployment configurations. Each deployment must have:
+          - "name": deployment identifier
+          - "aws-region": AWS region for this deployment
+          - "env" (optional): additional environment variables
+          STAGE is always inferred from branch/tag and should NOT be passed in env.
+          Examples:
+          - By country: '[{"name": "spain", "aws-region": "eu-west-1", "env": {"COUNTRY": "ES"}}, {"name": "mexico", "aws-region": "us-east-1", "env": {"COUNTRY": "MX"}}]'
+          - Single region: '[{"name": "default", "aws-region": "us-east-1"}]'
+        required: true
+        type: string
+      architecture:
+        description: 'CPU architecture: x64 (default) or arm64'
+        required: false
+        type: string
+        default: 'x64'
+      lfs:
+        description: 'Whether to checkout LFS files'
+        required: false
+        type: boolean
+        default: false
+      update-submodules:
+        description: 'Whether to update submodules (default: false)'
+        required: false
+        type: boolean
+        default: false
+      submodule-strategy:
+        description: 'Strategy for submodule updates: "commit" (latest remote commit) or "tag" (latest tag)'
+        required: false
+        type: string
+        default: 'commit'
+    secrets:
+      AWS_DEPLOYMENT_ROLE:
+        required: true
+
+jobs:
+  prepare:
+    name: Prepare deployment matrix based on branch, tags, and inputs
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    outputs:
+      deployments: ${{ steps.set-deployments.outputs.deployments }}
+      should_release: ${{ steps.set-deployments.outputs.should_release }}
+      stages: ${{ steps.set-deployments.outputs.stages }}
+    steps:
+      - id: set-deployments
+        run: |
+          # Determine STAGE based on branch/tag (always inferred, never passed)
+          if [[ "$GITHUB_REF" == "refs/heads/${{inputs.main-branch}}" ]] ; then
+            STAGES='["dev", "staging"]'
+            SHOULD_RELEASE="true"
+            echo "📋 Main branch: stages dev and staging"
+          elif [[ "$GITHUB_REF" == "refs/tags/${{inputs.service}}-v"* ]] ; then
+            STAGES='["prod"]'
+            SHOULD_RELEASE="true"
+            echo "📋 Production tag: stage prod"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            STAGES='["dev"]'
+            SHOULD_RELEASE="true"
+            echo "📋 Manual dispatch: stage dev"
+          else
+            STAGES='["staging"]'
+            SHOULD_RELEASE="false"
+            echo "📋 Feature branch: stage staging (tests only)"
+          fi
+          
+          echo "stages=$STAGES" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD_RELEASE" >> "$GITHUB_OUTPUT"
+
+          # Deployments are required
+          DEPLOYMENTS='${{ inputs.deployments }}'
+          echo "deployments=$DEPLOYMENTS" >> "$GITHUB_OUTPUT"
+          echo "📋 Using deployments configuration: $DEPLOYMENTS"
+
+  build-and-test:
+    name: Build & Test 🔨
+    needs: prepare
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    environment:
+      name: ${{ matrix.stage }}
+    env:
+      SERVICE_PATH: ${{ inputs.service }}
+      NODE_OPTIONS: --max_old_space_size=7168
+      STAGE: ${{ matrix.stage }}
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: ${{ fromJson(needs.prepare.outputs.stages) }}
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: ${{ inputs.lfs }}
+
+      - name: Setup GitHub authentication
+        id: github-auth
+        uses: taxdown/.github/.github/actions/setup-github-auth-v2@main
+        with:
+          role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
+
+      - name: Validate build submodule strategy
+        if: ${{ inputs.update-submodules && inputs.submodule-strategy != 'commit' && inputs.submodule-strategy != 'tag' }}
+        run: |
+          echo "Error: build submodule-strategy must be 'commit' or 'tag' when update-submodules is enabled"
+          echo "Deploy uses the build-generated lock, so 'init' and 'locked' are not valid build strategies here."
+          exit 1
+
+      - name: Update submodules
+        if: ${{ inputs.update-submodules }}
+        uses: taxdown/.github/.github/actions/update-submodules@main
+        with:
+          strategy: ${{ inputs.submodule-strategy }}
+          token: ${{ steps.github-auth.outputs.token }}
+          lock-file: ${{ runner.temp }}/submodule-lock.txt
+
+      # Publish the SHAs resolved above so the deploy job pins the exact same
+      # submodule revisions that were built and tested here (see DAT-2370).
+      - name: Upload submodule lock
+        if: ${{ inputs.update-submodules }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: submodule-lock-${{ matrix.stage }}
+          path: ${{ runner.temp }}/submodule-lock.txt
+          if-no-files-found: error
+          # 7 days so a failed deploy can be re-run days later without losing the
+          # lock; overwrite avoids the v4 409 conflict on "re-run all jobs".
+          overwrite: true
+          retention-days: 7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Node & NPM registry
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@taxdown'
+          cache: 'npm'
+          cache-dependency-path: |
+            ${{ env.SERVICE_PATH }}/package-lock.json
+            ${{ env.SERVICE_PATH }}/infrastructure/package-lock.json
+
+      - name: Set up QEMU (for ARM emulation)
+        if: ${{ inputs.architecture != 'arm64' }}
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Install service dependencies
+        run: |
+          cd "$SERVICE_PATH"
+          npm ci
+        env:
+          GIT_TOKEN: ${{ steps.github-auth.outputs.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run linting
+        run: |
+          cd "$SERVICE_PATH"
+          npm run lint
+        env:
+          GIT_TOKEN: ${{ steps.github-auth.outputs.token }}
+
+      - name: Run tests
+        run: |
+          cd "$SERVICE_PATH"
+          npm run test
+        env:
+          GIT_TOKEN: ${{ steps.github-auth.outputs.token }}
+
+
+  deploy:
+    name: Deploy 🚀 (${{ matrix.deployment.name }} - ${{ matrix.stage }})
+    needs: 
+      - prepare
+      - build-and-test
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    if: ${{ needs.prepare.outputs.should_release == 'true' }}
+    environment:
+      name: ${{ matrix.stage }}-${{ matrix.deployment.name }}
+    env:
+      SERVICE_PATH: ${{ inputs.service }}
+      NODE_OPTIONS: --max_old_space_size=7168
+      STAGE: ${{ matrix.stage }}
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: ${{ fromJson(needs.prepare.outputs.stages) }}
+        deployment: ${{ fromJson(needs.prepare.outputs.deployments) }}
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          lfs: ${{ inputs.lfs }}
+
+      - name: Setup GitHub authentication
+        id: github-auth
+        uses: taxdown/.github/.github/actions/setup-github-auth-v2@main
+        with:
+          role-to-assume: ${{ vars.GETH_VI_TOKENS_ROLE }}
+
+      # Pin submodules to the exact SHAs resolved by build-and-test. The gitlink
+      # committed in the parent repo can lag behind, so relying on it ("init") let
+      # deploy bake a different revision than the one that passed tests (DAT-2370).
+      # download-artifact fails if the lock is missing, so deploy never silently
+      # falls back to a divergent revision.
+      - name: Download submodule lock
+        if: ${{ inputs.update-submodules }}
+        uses: actions/download-artifact@v4
+        with:
+          name: submodule-lock-${{ matrix.stage }}
+          path: ${{ runner.temp }}
+
+      - name: Restore submodules from lock
+        if: ${{ inputs.update-submodules }}
+        uses: taxdown/.github/.github/actions/update-submodules@main
+        with:
+          strategy: locked
+          token: ${{ steps.github-auth.outputs.token }}
+          lock-file: ${{ runner.temp }}/submodule-lock.txt
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Set up Node & NPM registry
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@taxdown'
+          cache: 'npm'
+          cache-dependency-path: |
+            ${{ env.SERVICE_PATH }}/package-lock.json
+            ${{ env.SERVICE_PATH }}/infrastructure/package-lock.json
+
+      - name: Set up QEMU (for ARM emulation)
+        if: ${{ inputs.architecture != 'arm64' }}
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Install service dependencies
+        run: |
+          cd "$SERVICE_PATH"
+          npm ci
+        env:
+          GIT_TOKEN: ${{ steps.github-auth.outputs.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOYMENT_ROLE }}
+          aws-region: ${{ matrix.deployment.aws-region }}
+
+      - name: Set deployment environment variables
+        if: ${{ matrix.deployment.env != null }}
+        run: |
+          echo "🔧 Setting additional environment variables for: ${{ matrix.deployment.name }}"
+          echo '${{ toJson(matrix.deployment.env) }}' | jq -r 'to_entries[] | "\(.key)=\(.value)"' >> "$GITHUB_ENV"
+          echo "📋 Environment variables set:"
+          echo "  - STAGE=${{ matrix.stage }} (inferred from branch/tag)"
+          echo '${{ toJson(matrix.deployment.env) }}' | jq -r 'to_entries[] | "  - \(.key)=\(.value)"'
+
+      - name: Deploy ${{ matrix.deployment.name }} to ${{ matrix.stage }}
+        run: |
+          cd "$SERVICE_PATH"
+          echo "🚀 Deploying ${{ matrix.deployment.name }} to stage: ${{ matrix.stage }}"
+          npm run deploy
+        env:
+          GIT_TOKEN: ${{ steps.github-auth.outputs.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
