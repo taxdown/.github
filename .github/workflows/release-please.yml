@@ -1,6 +1,5 @@
 name: release-please
 
-# Replaces release-please-app.yml, which goes away once no repository calls it.
 # The calling job has to grant `id-token: write`.
 
 on:
