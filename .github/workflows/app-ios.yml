@@ -21,9 +21,9 @@ on:
         type: string
     secrets:
       APP_STORE_API_KEY:
-        required: true
+        required: false
       APP_STORE_API_KEY_ID:
-        required: true
+        required: false
       FASTLANE_PASSWORD:
         required: true
       FASTLANE_USER:
@@ -33,7 +33,7 @@ on:
       MATCH_PASSWORD:
         required: true
       SSH_KEY:
-        required: true
+        required: false
 
 jobs:
   prepare:
@@ -117,10 +117,38 @@ jobs:
       - name: Check out source code
         uses: actions/checkout@v3
 
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ inputs.aws-role-arn }}
+          aws-region: ${{ inputs.aws-region }}
+          role-session-name: github-actions-ios-${{ github.run_id }}
+
+      # prod uploads to the App Store with the keys in AWS Secrets Manager, never with the GitHub secrets
+      - name: Set up App Store Connect and certificates keys (prod)
+        id: prod-keys
+        if: ${{ needs.prepare.outputs.environment == 'prod' }}
+        shell: bash
+        env:
+          APP: ${{ github.event.repository.name }}
+        run: |
+          read_secret() {
+            aws secretsmanager get-secret-value --secret-id "$APP/ci/$1" --query SecretString --output text
+          }
+          api_key=$(read_secret app-store-api-key)
+          for field in keyId base64; do
+            value=$(jq -er ".$field" <<< "$api_key")
+            echo "::add-mask::$value"
+            echo "$field=$value" >> "$GITHUB_OUTPUT"
+          done
+          ssh_key=$(read_secret certificates-ssh-key)
+          while IFS= read -r line; do echo "::add-mask::$line"; done <<< "$ssh_key"
+          { echo "sshKey<<SSH_KEY_END"; echo "$ssh_key"; echo "SSH_KEY_END"; } >> "$GITHUB_OUTPUT"
+
       - name: Set up ssh key for GitHub
         uses: taxdown/.github/.github/actions/setup-github-ssh@main
         with:
-          ssh-private-key: ${{ secrets.SSH_KEY }}
+          ssh-private-key: ${{ steps.prod-keys.outputs.sshKey || secrets.SSH_KEY }}
 
       - name: Set up Ruby and install Gems with cache
         uses: ruby/setup-ruby@v1
@@ -140,13 +168,6 @@ jobs:
         run: yarn install --frozen-lockfile --network-timeout 600000
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ inputs.aws-role-arn }}
-          aws-region: ${{ inputs.aws-region }}
-          role-session-name: github-actions-ios-${{ github.run_id }}
 
       - name: Setup Firebase Configs
         run: yarn setup:firebase
@@ -174,8 +195,8 @@ jobs:
         id: fastlane-build
         run: bundle exec fastlane ios build stage:$STAGE
         env:
-          APP_STORE_API_KEY: ${{ secrets.APP_STORE_API_KEY }}
-          APP_STORE_API_KEY_ID: ${{ secrets.APP_STORE_API_KEY_ID }}
+          APP_STORE_API_KEY: ${{ steps.prod-keys.outputs.base64 || secrets.APP_STORE_API_KEY }}
+          APP_STORE_API_KEY_ID: ${{ steps.prod-keys.outputs.keyId || secrets.APP_STORE_API_KEY_ID }}
           FASTLANE_PASSWORD: ${{ secrets.FASTLANE_PASSWORD }}
           FASTLANE_USER: ${{ secrets.FASTLANE_USER }}
           MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
@@ -198,8 +219,8 @@ jobs:
       - name: Running ios fastlane distribution
         run: bundle exec fastlane ios distribution stage:$STAGE
         env:
-          APP_STORE_API_KEY: ${{ secrets.APP_STORE_API_KEY }}
-          APP_STORE_API_KEY_ID: ${{ secrets.APP_STORE_API_KEY_ID }}
+          APP_STORE_API_KEY: ${{ steps.prod-keys.outputs.base64 || secrets.APP_STORE_API_KEY }}
+          APP_STORE_API_KEY_ID: ${{ steps.prod-keys.outputs.keyId || secrets.APP_STORE_API_KEY_ID }}
           FASTLANE_PASSWORD: ${{ secrets.FASTLANE_PASSWORD }}
           FASTLANE_USER: ${{ secrets.FASTLANE_USER }}
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
