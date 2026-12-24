@@ -29,4 +29,4 @@ runs:
         echo "https://x-access-token:$TOKEN@github.com" > ~/.git-credentials
         git config --global --add url."https://x-access-token:$TOKEN@github.com/".insteadOf "https://github.com/"
         git config --global --add url."https://x-access-token:$TOKEN@github.com/".insteadOf "git@github.com:"
-        git config --global --add url."https://x-access-token:$TOKEN@github.com/".insteadOf "ssh://git@github.com"
+        git config --global --add url."https://x-access-token:$TOKEN@github.com/".insteadOf "ssh://git@github.com/"
