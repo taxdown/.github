@@ -53,7 +53,7 @@ jobs:
           elif [[ $GITHUB_REF == *"release/staging"* ]] ; then
               echo "environment=staging" >> $GITHUB_OUTPUT
               echo "should_deploy=true" >> $GITHUB_OUTPUT
-          elif [[ $GITHUB_REF == *"release/prod"* ]] ; then
+          elif [[ $GITHUB_REF == refs/tags/v* ]] ; then
               echo "environment=prod" >> $GITHUB_OUTPUT
               echo "should_deploy=true" >> $GITHUB_OUTPUT
           fi
