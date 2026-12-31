@@ -1,5 +1,7 @@
 # Takes no GitHub secrets: every stage reads <repo>/ci/* from Secrets Manager in its own
 # AWS account, with the AWS_ROLE_ARN and AWS_REGION variables of its GitHub environment.
+# Outside prod it signs in to Firebase without keys, with the GCP_WIF_PROVIDER and
+# GCP_SERVICE_ACCOUNT variables of the same environment.
 name: iOs workflow for build and deploy v2 🤖
 
 on:
@@ -126,8 +128,6 @@ jobs:
             appStoreKey=$(read_secret app-store-api-key)
             value=$(jq -er .keyId <<< "$appStoreKey"); set_output appStoreKeyId "$value"
             value=$(jq -er .base64 <<< "$appStoreKey"); set_output appStoreKey "$value"
-          else
-            value=$(read_secret firebase-token); set_output firebaseToken "$value"
           fi
 
       - name: Set up ssh key for GitHub
@@ -199,9 +199,16 @@ jobs:
           retention-days: 30
           path: ios/build/**/*.ipa
 
+      # Keyless access to Firebase, limited to App Distribution
+      - name: Authenticate to Google Cloud
+        if: env.STAGE != 'prod'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
       - name: Running ios fastlane distribution
         run: bundle exec fastlane ios distribution stage:$STAGE
         env:
           APP_STORE_API_KEY: ${{ steps.keys.outputs.appStoreKey }}
           APP_STORE_API_KEY_ID: ${{ steps.keys.outputs.appStoreKeyId }}
-          FIREBASE_TOKEN: ${{ steps.keys.outputs.firebaseToken }}

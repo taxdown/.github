@@ -1,5 +1,7 @@
 # Takes no GitHub secrets: every stage reads <repo>/ci/* from Secrets Manager in its own
 # AWS account, with the AWS_ROLE_ARN and AWS_REGION variables of its GitHub environment.
+# Outside prod it signs in to Firebase without keys, with the GCP_WIF_PROVIDER and
+# GCP_SERVICE_ACCOUNT variables of the same environment.
 name: Android workflow for build and deploy v2 🤖
 
 on:
@@ -155,10 +157,6 @@ jobs:
           done
           if [[ $STAGE == prod ]]; then
             read_secret android-service-key | base64 -d > .github/android/android-service-key.json
-          else
-            firebaseToken=$(read_secret firebase-token)
-            echo "::add-mask::$firebaseToken"
-            echo "firebaseToken=$firebaseToken" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download built android bundle
@@ -183,7 +181,13 @@ jobs:
             android/app/build/**/*.aab
             android/app/build/**/*.apk
 
+      # Keyless access to Firebase, limited to App Distribution
+      - name: Authenticate to Google Cloud
+        if: env.STAGE != 'prod'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
       - name: Running android fastlane distribution
         run: bundle exec fastlane android distribution stage:$STAGE
-        env:
-          FIREBASE_TOKEN: ${{ steps.keys.outputs.firebaseToken }}
