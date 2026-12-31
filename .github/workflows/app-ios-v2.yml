@@ -1,0 +1,207 @@
+# Takes no GitHub secrets: every stage reads <repo>/ci/* from Secrets Manager in its own
+# AWS account, with the AWS_ROLE_ARN and AWS_REGION variables of its GitHub environment.
+name: iOs workflow for build and deploy v2 🤖
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: 'Node version for compiling'
+        required: true
+        type: string
+      ruby-version:
+        description: 'Ruby version for compiling'
+        required: true
+        type: string
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    name: Prepares the env vars for the stage and if it should be deployed
+    outputs:
+      environment: ${{ steps.set-environment.outputs.environment }}
+      should_deploy: ${{ steps.set-environment.outputs.should_deploy }}
+    steps:
+      - id: set-environment
+        name: Set environment
+        run: |
+          if [[ $GITHUB_REF == *"release/dev"* ]] ; then
+              echo "environment=dev" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+          elif [[ $GITHUB_REF == *"release/staging"* ]] ; then
+              echo "environment=staging" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+          elif [[ $GITHUB_REF == refs/tags/v* ]] ; then
+              echo "environment=prod" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+          fi
+
+  build:
+    runs-on: ubuntu-latest
+    name: Build the iOs bundle and upload artifact, run tests, lint 🔨
+    needs: prepare
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v3
+
+      - name: Set NPM registry
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@taxdown'
+          cache: 'yarn'
+
+      - name: Install NPM dependencies
+        run: yarn install --frozen-lockfile --network-timeout 600000
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Running linter
+        run: yarn run lint
+
+      - name: Running tests
+        run: yarn test
+
+      - name: Build iOs bundle
+        run: yarn run build:ios
+
+      - name: Archive iOs bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-ios
+          retention-days: 7
+          path: |
+            ios/main.jsbundle
+            ios/build/bundle/main.jsbundle.map
+            ios/build/bundle/
+
+  deploy:
+    runs-on: macos-26
+    name: Build 🔨 the iOs ipa and deploy 🚀 when the branch is one of the environments
+    needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.should_deploy == 'true' }}
+    environment:
+      name: ${{ needs.prepare.outputs.environment }}
+    env:
+      STAGE: ${{ needs.prepare.outputs.environment }}
+    steps:
+      # Pin Xcode explicitly: the macos-26 image ships several Xcodes and
+      # GitHub floats the default (26.2 -> 26.4.x -> 26.2). Xcode 26.4's Clang
+      # breaks fmt (consteval) and the Segment pod (private header), so pin
+      # 26.2 -- the toolchain the last successful App Store build shipped with.
+      - name: Select Xcode 26.2
+        run: sudo xcode-select -s /Applications/Xcode_26.2.app
+
+      - name: Check out source code
+        uses: actions/checkout@v3
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: github-actions-ios-${{ github.run_id }}
+
+      # Only prod gets the App Store key: dev and staging do not talk to Apple
+      - name: Read the certificates and publishing keys from AWS
+        id: keys
+        shell: bash
+        env:
+          APP: ${{ github.event.repository.name }}
+        run: |
+          read_secret() {
+            aws secretsmanager get-secret-value --secret-id "$APP/ci/$1" --query SecretString --output text
+          }
+          # Masks every line, because a mask does not cover multi-line values
+          set_output() {
+            while IFS= read -r line; do
+              if [[ -n $line ]]; then echo "::add-mask::$line"; fi
+            done <<< "$2"
+            printf '%s<<END_OF_VALUE\n%s\nEND_OF_VALUE\n' "$1" "$2" >> "$GITHUB_OUTPUT"
+          }
+          value=$(read_secret certificates-ssh-key); set_output sshKey "$value"
+          value=$(read_secret match-password); set_output matchPassword "$value"
+          if [[ $STAGE == prod ]]; then
+            appStoreKey=$(read_secret app-store-api-key)
+            value=$(jq -er .keyId <<< "$appStoreKey"); set_output appStoreKeyId "$value"
+            value=$(jq -er .base64 <<< "$appStoreKey"); set_output appStoreKey "$value"
+          else
+            value=$(read_secret firebase-token); set_output firebaseToken "$value"
+          fi
+
+      - name: Set up ssh key for GitHub
+        uses: taxdown/.github/.github/actions/setup-github-ssh@main
+        with:
+          ssh-private-key: ${{ steps.keys.outputs.sshKey }}
+
+      - name: Set up Ruby and install Gems with cache
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ inputs.ruby-version }}
+          bundler-cache: true
+
+      - name: Set NPM registry
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@taxdown'
+          cache: 'yarn'
+
+      - name: Install NPM dependencies
+        run: yarn install --frozen-lockfile --network-timeout 600000
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Firebase Configs
+        run: yarn setup:firebase
+        env:
+          STAGE: ${{ needs.prepare.outputs.environment }}
+
+      - name: Cache Pods
+        uses: actions/cache@v3
+        with:
+          path: ios/Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+
+      - name: Install Pods
+        run: bundle exec fastlane ios install_dependencies
+
+      - name: Download built ios bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bundle-ios
+          path: ios
+
+      - name: Running ios fastlane build
+        id: fastlane-build
+        run: bundle exec fastlane ios build stage:$STAGE
+        env:
+          APP_STORE_API_KEY: ${{ steps.keys.outputs.appStoreKey }}
+          APP_STORE_API_KEY_ID: ${{ steps.keys.outputs.appStoreKeyId }}
+          MATCH_PASSWORD: ${{ steps.keys.outputs.matchPassword }}
+
+      - name: Archive gym logs
+        if: failure() && steps.fastlane-build.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gym-logs
+          retention-days: 7
+          path: /Users/runner/Library/Logs/gym
+
+      - name: Archive ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-ios
+          retention-days: 30
+          path: ios/build/**/*.ipa
+
+      - name: Running ios fastlane distribution
+        run: bundle exec fastlane ios distribution stage:$STAGE
+        env:
+          APP_STORE_API_KEY: ${{ steps.keys.outputs.appStoreKey }}
+          APP_STORE_API_KEY_ID: ${{ steps.keys.outputs.appStoreKeyId }}
+          FIREBASE_TOKEN: ${{ steps.keys.outputs.firebaseToken }}

@@ -1,0 +1,189 @@
+# Takes no GitHub secrets: every stage reads <repo>/ci/* from Secrets Manager in its own
+# AWS account, with the AWS_ROLE_ARN and AWS_REGION variables of its GitHub environment.
+name: Android workflow for build and deploy v2 🤖
+
+on:
+  workflow_call:
+    inputs:
+      java-version:
+        description: 'Java version for compiling'
+        required: true
+        type: string
+      node-version:
+        description: 'Node version for compiling'
+        required: true
+        type: string
+      ruby-version:
+        description: 'Ruby version for compiling'
+        required: true
+        type: string
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    name: Prepares the env vars for the stage and if it should be deployed
+    outputs:
+      environment: ${{ steps.set-environment.outputs.environment }}
+      should_deploy: ${{ steps.set-environment.outputs.should_deploy }}
+    steps:
+      - id: set-environment
+        name: Set environment
+        run: |
+          if [[ $GITHUB_REF == *"release/dev"* ]] ; then
+              echo "environment=dev" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+          elif [[ $GITHUB_REF == *"release/staging"* ]] ; then
+              echo "environment=staging" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+          elif [[ $GITHUB_REF == refs/tags/v* ]] ; then
+              echo "environment=prod" >> $GITHUB_OUTPUT
+              echo "should_deploy=true" >> $GITHUB_OUTPUT
+          fi
+
+  build:
+    runs-on: ubuntu-latest
+    name: Build the android bundle and upload artifact, run tests, lint 🔨
+    needs: prepare
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v3
+
+      - name: Set NPM registry
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@taxdown'
+          cache: 'yarn'
+
+      - name: Install NPM dependencies
+        run: yarn install --frozen-lockfile --network-timeout 600000
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Running linter
+        run: yarn run lint
+
+      - name: Running tests
+        run: yarn test
+
+      - name: Build Android
+        run: yarn run build:android
+
+      - name: Archive android bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-android
+          retention-days: 7
+          path: |
+            android/index.android.bundle
+            android/app/build/bundle/index.android.bundle.map
+            android/app/build/bundle/
+
+  deploy:
+    runs-on: ubuntu-latest
+    name: Build 🔨 the android apk/aab and deploy 🚀 when the branch is one of the environments
+    needs: [prepare, build]
+    if: ${{ needs.prepare.outputs.should_deploy == 'true' }}
+    environment:
+      name: ${{ needs.prepare.outputs.environment }}
+    env:
+      STAGE: ${{ needs.prepare.outputs.environment }}
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v3
+
+      - name: Set up Ruby and install Gems with cache
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ inputs.ruby-version }}
+          bundler-cache: true
+
+      - name: Set NPM registry
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://npm.pkg.github.com
+          scope: '@taxdown'
+          cache: 'yarn'
+
+      - name: Install NPM dependencies
+        run: yarn install --frozen-lockfile --network-timeout 600000
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: github-actions-android-${{ github.run_id }}
+
+      - name: Setup Firebase Configs
+        run: yarn setup:firebase
+        env:
+          STAGE: ${{ needs.prepare.outputs.environment }}
+
+      - name: Set up Java version for sdkmanager
+        uses: actions/setup-java@v3
+        with:
+          distribution: 'temurin'
+          java-version: ${{ inputs.java-version }}
+          cache: 'gradle'
+
+      - name: Accept Android SDK licenses and install NDK
+        run: |
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;28.0.12433566"
+
+      - name: Read the signing and publishing keys from AWS
+        id: keys
+        shell: bash
+        env:
+          APP: ${{ github.event.repository.name }}
+        run: |
+          read_secret() {
+            aws secretsmanager get-secret-value --secret-id "$APP/ci/$1" --query SecretString --output text
+          }
+          mkdir -p .github/android
+          keystore=$(read_secret android-keystore)
+          jq -er .base64 <<< "$keystore" | base64 -d > .github/android/android-release.keystore
+          for field in alias keyPassword storePassword; do
+            value=$(jq -er ".$field" <<< "$keystore")
+            echo "::add-mask::$value"
+            echo "$field=$value" >> "$GITHUB_OUTPUT"
+          done
+          if [[ $STAGE == prod ]]; then
+            read_secret android-service-key | base64 -d > .github/android/android-service-key.json
+          else
+            firebaseToken=$(read_secret firebase-token)
+            echo "::add-mask::$firebaseToken"
+            echo "firebaseToken=$firebaseToken" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download built android bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bundle-android
+          path: android
+
+      - name: Running android fastlane build
+        run: bundle exec fastlane android build stage:$STAGE
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ steps.keys.outputs.storePassword }}
+          ANDROID_KEY_ALIAS: ${{ steps.keys.outputs.alias }}
+          ANDROID_KEY_PASSWORD: ${{ steps.keys.outputs.keyPassword }}
+
+      - name: Archive aab (prod) or apk(dev, staging) artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-android
+          retention-days: 30
+          path: |
+            android/app/build/**/*.aab
+            android/app/build/**/*.apk
+
+      - name: Running android fastlane distribution
+        run: bundle exec fastlane android distribution stage:$STAGE
+        env:
+          FIREBASE_TOKEN: ${{ steps.keys.outputs.firebaseToken }}
